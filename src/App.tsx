@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Plus, 
   Search, 
@@ -32,6 +32,7 @@ import {
   ArrowUp,
   ArrowDown,
   Bold,
+  Underline,
   AlignLeft,
   AlignCenter,
   AlignRight,
@@ -42,7 +43,8 @@ import {
   FileText,
   Building2,
   CreditCard,
-  Landmark
+  Landmark,
+  Zap
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, initAuth, googleSignIn, logout, getAccessToken, getStoredAccessToken, clearAuthToken } from './firebase';
@@ -64,6 +66,7 @@ import { Customer } from './types';
 export interface PrintLine {
   text: string;
   isBold: boolean;
+  isUnderline?: boolean;
   size: 'sm' | 'md' | 'lg' | 'xl';
   align: 'left' | 'center' | 'right';
 }
@@ -146,6 +149,23 @@ export default function App() {
   const [printFontFamily, setPrintFontFamily] = useState<'mono' | 'sans' | 'serif'>('sans');
   const [printBaseSize, setPrintBaseSize] = useState<'xs' | 'sm' | 'base' | 'lg'>('lg');
   const [activeLineIndex, setActiveLineIndex] = useState<number | null>(0);
+  const skipDefaultPrintSyncRef = useRef(false);
+
+  // Page navigation & Quick Print states
+  const [activePage, setActivePage] = useState<'data' | 'quick-print'>('data');
+  const [quickPrintCustomer, setQuickPrintCustomer] = useState<Customer | null>(null);
+  const [qpSearchQuery, setQpSearchQuery] = useState('');
+  const [qpCustomerMode, setQpCustomerMode] = useState<'sheet' | 'manual' | 'none'>('sheet');
+  const [qpIncludeCustomerName, setQpIncludeCustomerName] = useState(true);
+  const [qpManualName, setQpManualName] = useState('');
+  const [qpManualPhone, setQpManualPhone] = useState('');
+  const [qpManualAddress, setQpManualAddress] = useState('');
+  const [qpDibantuSiapkan, setQpDibantuSiapkan] = useState(true);
+  const [qpDelivery, setQpDelivery] = useState<'DIKIRIM' | 'DIAMBIL GOJEK' | 'DIBANTU KIRIMKAN' | 'DIAMBIL CUSTOMER' | 'NONE'>('DIKIRIM');
+  const [qpPayment, setQpPayment] = useState<'TRANSFER' | 'CASH' | 'LUNAS' | 'NONE'>('TRANSFER');
+  const [qpRekening, setQpRekening] = useState(false);
+  const [qpBold, setQpBold] = useState(false);
+  const [qpUnderline, setQpUnderline] = useState(false);
 
   // Google Apps Script States
   const [connectionMode, setConnectionMode] = useState<'sheets-api' | 'apps-script'>(() => {
@@ -433,9 +453,162 @@ export default function App() {
     return lines;
   };
 
+  // Helper to build Quick Print lines based on selected templates
+  const buildQuickPrintLines = (
+    customer: Customer | null,
+    includeName: boolean,
+    siapkan: boolean,
+    delivery: string,
+    payment: string,
+    rekening: boolean,
+    boldAll: boolean = false,
+    underlineAll: boolean = false
+  ): PrintLine[] => {
+    const lines: PrintLine[] = [];
+
+    if (customer) {
+      const parsed = splitCustomerNameAndPhone(customer.name, customer.phone);
+
+      if (includeName && parsed.name) {
+        lines.push({
+          text: parsed.name,
+          isBold: true,
+          isUnderline: underlineAll,
+          size: 'lg',
+          align: 'left'
+        });
+      }
+
+      if (parsed.phone) {
+        lines.push({
+          text: parsed.phone,
+          isBold: true,
+          isUnderline: underlineAll,
+          size: 'lg',
+          align: 'left'
+        });
+      }
+
+      if (customer.address) {
+        lines.push({
+          text: customer.address,
+          isBold: boldAll,
+          isUnderline: underlineAll,
+          size: 'lg',
+          align: 'left'
+        });
+      }
+    }
+
+    if (siapkan) {
+      lines.push({
+        text: '- DIBANTU SIAPKAN',
+        isBold: boldAll,
+        isUnderline: underlineAll,
+        size: 'lg',
+        align: 'left'
+      });
+    }
+
+    if (delivery && delivery !== 'NONE') {
+      lines.push({
+        text: `- ${delivery.toUpperCase()}`,
+        isBold: boldAll,
+        isUnderline: underlineAll,
+        size: 'lg',
+        align: 'left'
+      });
+    }
+
+    if (payment && payment !== 'NONE') {
+      lines.push({
+        text: `- ${payment.toUpperCase()}`,
+        isBold: boldAll,
+        isUnderline: underlineAll,
+        size: 'lg',
+        align: 'left'
+      });
+    }
+
+    if (rekening) {
+      lines.push({
+        text: '- BCA: 7445087998 (CV. GLOBAL JAYA SEJAHTERA)',
+        isBold: boldAll,
+        isUnderline: underlineAll,
+        size: 'lg',
+        align: 'left'
+      });
+    }
+
+    return lines;
+  };
+
+  // Effect to auto-select first customer if entering Quick Print page in sheet mode with none selected
+  useEffect(() => {
+    if (activePage === 'quick-print' && qpCustomerMode === 'sheet' && !quickPrintCustomer && customers.length > 0) {
+      handleSelectQuickPrintCustomer(customers[0]);
+    }
+  }, [activePage, qpCustomerMode, customers]);
+
+  // Effect to sync Quick Print options into printLines whenever Quick Print page is active
+  useEffect(() => {
+    if (activePage === 'quick-print') {
+      let targetCustomer: Customer | null = null;
+      let includeName = qpIncludeCustomerName;
+
+      if (qpCustomerMode === 'none') {
+        targetCustomer = null;
+        includeName = false;
+      } else if (qpCustomerMode === 'manual') {
+        targetCustomer = {
+          id: 0,
+          name: qpManualName.trim(),
+          phone: qpManualPhone.trim(),
+          address: qpManualAddress.trim(),
+          priceUsed: '',
+          keterangan: '',
+          pembayaran: ''
+        };
+        includeName = Boolean(qpManualName.trim());
+      } else {
+        targetCustomer = quickPrintCustomer;
+      }
+
+      const qLines = buildQuickPrintLines(
+        targetCustomer,
+        includeName,
+        qpDibantuSiapkan,
+        qpDelivery,
+        qpPayment,
+        qpRekening,
+        qpBold,
+        qpUnderline
+      );
+      setPrintLines(qLines);
+    }
+  }, [
+    activePage,
+    qpCustomerMode,
+    qpIncludeCustomerName,
+    qpManualName,
+    qpManualPhone,
+    qpManualAddress,
+    quickPrintCustomer,
+    qpDibantuSiapkan,
+    qpDelivery,
+    qpPayment,
+    qpRekening,
+    qpBold,
+    qpUnderline
+  ]);
+
   // Effect to set up lines when customer or simple options change
   useEffect(() => {
     if (printingCustomer) {
+      if (skipDefaultPrintSyncRef.current) {
+        skipDefaultPrintSyncRef.current = false;
+        return;
+      }
       const defaultLines = generateDefaultPrintLines(
         printingCustomer, 
         optDibantuSiapkan, 
@@ -536,6 +709,7 @@ export default function App() {
       const newLine: PrintLine = {
         text: rightText,
         isBold: newLines[idx].isBold,
+        isUnderline: newLines[idx].isUnderline,
         size: newLines[idx].size,
         align: newLines[idx].align
       };
@@ -579,6 +753,33 @@ export default function App() {
     }
   };
 
+  const handleToggleSiapkanInLines = () => {
+    const newLines = [...printLines];
+    const siapkanIdx = newLines.findIndex(l => /SIAPKAN/i.test(l.text));
+    if (siapkanIdx !== -1) {
+      newLines.splice(siapkanIdx, 1);
+      setPrintLines(newLines);
+      setOptDibantuSiapkan(false);
+      showToast('Baris DIBANTU SIAPKAN dihapus');
+    } else {
+      // Insert after address (or after phone/name if no address), before delivery/payment
+      const insertIdx = newLines.findIndex(l =>
+        /-\s*(DIBANTU|DIKIRIM|KIRIM|GOJEK|DIAMBIL|CUSTOMER|TRANSFER|CASH|LUNAS|BCA)/i.test(l.text)
+      );
+      const lineObj: PrintLine = { text: '- DIBANTU SIAPKAN', isBold: false, size: 'lg', align: 'left' };
+      if (insertIdx !== -1) {
+        newLines.splice(insertIdx, 0, lineObj);
+        setActiveLineIndex(insertIdx);
+      } else {
+        newLines.push(lineObj);
+        setActiveLineIndex(newLines.length - 1);
+      }
+      setPrintLines(newLines);
+      setOptDibantuSiapkan(true);
+      showToast('Baris DIBANTU SIAPKAN ditambahkan');
+    }
+  };
+
   const handleQuickSetPayment = (val: string) => {
     const formatted = `- ${val.toUpperCase()}`;
     const newLines = [...printLines];
@@ -602,8 +803,8 @@ export default function App() {
     const formatted = `- ${val.toUpperCase()}`;
     const newLines = [...printLines];
     const ketIdx = newLines.findIndex(l => 
-      /-\s*(DIBANTU|KIRIM|GOJEK|DIAMBIL|CUSTOMER|INSTAN)/i.test(l.text) ||
-      /^(DIBANTU KIRIMKAN|DIAMBIL GOJEK|DIAMBIL CUSTOMER|DI KIRIM|DIAMBIL)$/i.test(l.text.trim())
+      (!/SIAPKAN/i.test(l.text) && /-\s*(DIBANTU|DIKIRIM|KIRIM|GOJEK|DIAMBIL|CUSTOMER|INSTAN)/i.test(l.text)) ||
+      /^(DIBANTU KIRIMKAN|DIKIRIM|DIAMBIL GOJEK|DIAMBIL CUSTOMER|DI KIRIM|DIAMBIL)$/i.test(l.text.trim())
     );
     if (ketIdx !== -1) {
       newLines[ketIdx] = { ...newLines[ketIdx], text: formatted };
@@ -615,6 +816,77 @@ export default function App() {
     setPrintLines(newLines);
     setOptKeterangan(true);
     showToast(`Keterangan pengiriman diatur ke: ${val.toUpperCase()}`);
+  };
+
+  const handleSelectQuickPrintCustomer = (customer: Customer) => {
+    setQpCustomerMode('sheet');
+    setQuickPrintCustomer(customer);
+
+    const ketUpper = (customer.keterangan || '').toUpperCase();
+    if (ketUpper.includes('GOJEK')) {
+      setQpDelivery('DIAMBIL GOJEK');
+    } else if (ketUpper.includes('CUSTOMER')) {
+      setQpDelivery('DIAMBIL CUSTOMER');
+    } else if (ketUpper.includes('DIBANTU KIRIMKAN')) {
+      setQpDelivery('DIBANTU KIRIMKAN');
+    } else {
+      setQpDelivery('DIKIRIM');
+    }
+
+    const pemUpper = (customer.pembayaran || '').toUpperCase();
+    if (pemUpper.includes('CASH') || pemUpper.includes('TUNAI')) {
+      setQpPayment('CASH');
+    } else if (pemUpper.includes('LUNAS')) {
+      setQpPayment('LUNAS');
+    } else {
+      setQpPayment('TRANSFER');
+    }
+  };
+
+  const handleOpenQuickPrintPage = () => {
+    setShowPrintModal(false);
+    setPrintingCustomer(null);
+    setActivePage('quick-print');
+    if (qpCustomerMode === 'sheet' && !quickPrintCustomer && customers.length > 0) {
+      handleSelectQuickPrintCustomer(customers[0]);
+    }
+  };
+
+  const handleSwitchQuickPrintToEditor = () => {
+    const target: Customer =
+      qpCustomerMode === 'none'
+        ? {
+            id: 0,
+            name: '',
+            phone: '',
+            address: '',
+            priceUsed: '',
+            keterangan: '',
+            pembayaran: ''
+          }
+        : qpCustomerMode === 'manual'
+        ? {
+            id: 0,
+            name: qpManualName.trim(),
+            phone: qpManualPhone.trim(),
+            address: qpManualAddress.trim(),
+            priceUsed: '',
+            keterangan: '',
+            pembayaran: ''
+          }
+        : quickPrintCustomer || {
+            id: 0,
+            name: '',
+            phone: '',
+            address: '',
+            priceUsed: '',
+            keterangan: '',
+            pembayaran: ''
+          };
+    skipDefaultPrintSyncRef.current = true;
+    setPrintingCustomer(target);
+    setActiveLineIndex(0);
+    setShowPrintModal(true);
   };
 
   const handleStartPrint = (customer: Customer) => {
@@ -1162,6 +1434,36 @@ export default function App() {
               </div>
             </div>
 
+            {/* Page Switcher Navigation: Data Customer vs Quick Print */}
+            <div className="flex items-center bg-slate-100 p-1 rounded-2xl border border-slate-200/80 self-start md:self-auto" id="main-page-tabs">
+              <button
+                type="button"
+                onClick={() => setActivePage('data')}
+                className={`inline-flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  activePage === 'data'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+                id="tab-data-customer"
+              >
+                <Database className="w-3.5 h-3.5 text-blue-600" />
+                <span>Data Customer</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenQuickPrintPage}
+                className={`inline-flex items-center space-x-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  activePage === 'quick-print'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                id="tab-quick-print"
+              >
+                <Zap className={`w-3.5 h-3.5 ${activePage === 'quick-print' ? 'text-white' : 'text-sky-600'}`} />
+                <span>Quick Print</span>
+              </button>
+            </div>
+
             {/* Quick Actions & Auth */}
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <button
@@ -1235,58 +1537,569 @@ export default function App() {
         </div>
       </header>
 
-      {/* Sub-header section exact to design theme layout */}
-      <div className="max-w-[1500px] w-full mx-auto px-6 pt-8 pb-4">
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-          <div>
-            <h1 className="text-3xl font-bold text-slate-900 tracking-tight">Customer Data Entry</h1>
-            <p className="text-slate-500 text-sm mt-1">Real-time synchronization with Google Sheets backend</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Rekening Perusahaan Chip */}
-            <div className="bg-emerald-50 border border-emerald-200/80 px-3.5 py-2 rounded-2xl flex items-center space-x-2.5 text-xs shadow-sm">
-              <div className="bg-emerald-600 text-white p-1.5 rounded-xl flex-shrink-0">
-                <Building2 className="w-4 h-4" />
+      {activePage === 'quick-print' ? (
+        <main className="flex-1 max-w-[1500px] w-full mx-auto px-6 py-8 space-y-6" id="quick-print-page">
+          {/* Quick Print Page Header */}
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 pb-2 border-b border-slate-200/70">
+            <div className="flex items-center space-x-3.5">
+              <div className="w-11 h-11 bg-sky-600 text-white rounded-2xl flex items-center justify-center shadow-lg shadow-sky-200">
+                <Zap className="w-6 h-6" />
               </div>
               <div>
-                <div className="flex items-center space-x-1.5">
-                  <span className="font-bold text-emerald-950">BCA:</span>
-                  <span className="font-mono font-bold text-emerald-700">7445087998</span>
-                </div>
-                <span className="text-[10px] text-emerald-800 font-semibold block">CV. GLOBAL JAYA SEJAHTERA</span>
+                <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Quick Print Struk</h1>
+                <p className="text-slate-500 text-sm">
+                  Fitur cetak cepat terpisah — pilih customer & template bawaan langsung cetak
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={handleCopyBankAccount}
-                title="Salin Nomor Rekening"
-                className="ml-1 bg-white hover:bg-emerald-100 text-emerald-700 p-1.5 rounded-xl border border-emerald-200 transition-all cursor-pointer active:scale-95 shadow-xs"
-              >
-                {copiedBank ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
             </div>
-
-            <button 
-              onClick={handleExportLocalCSV}
-              disabled={customers.length === 0}
-              className="px-4 py-2 border border-slate-200 hover:bg-slate-50 bg-white rounded-xl text-sm font-semibold text-slate-700 transition-all cursor-pointer"
+            <button
+              type="button"
+              onClick={() => setActivePage('data')}
+              className="inline-flex items-center space-x-2 px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all cursor-pointer shadow-xs"
             >
-              Export CSV
+              <Database className="w-4 h-4 text-blue-600" />
+              <span>Kembali ke Data Customer</span>
             </button>
-            <a 
-              href={`https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`}
-              target="_blank"
-              referrerPolicy="no-referrer"
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl text-sm font-semibold text-white shadow-lg shadow-blue-100 transition-all flex items-center space-x-1.5 cursor-pointer"
-            >
-              <span>Open Google Sheet</span>
-              <ArrowUpRight className="w-4 h-4" />
-            </a>
           </div>
-        </div>
-      </div>
 
-      {/* Main Container */}
-      <main className="flex-1 max-w-[1500px] w-full mx-auto px-6 py-4 space-y-6" id="main-content">
+          {/* Quick Print 3-Panel Workspace */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* PANEL 1: PILIH CUSTOMER, KETIK MANUAL, ATAU TANPA NAMA */}
+            <section className="lg:col-span-4 bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-4">
+              <div className="space-y-2.5">
+                <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest">1. Penerima</h2>
+                <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-xl border border-slate-200 text-[11px] font-bold gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setQpCustomerMode('sheet')}
+                    className={`px-2 py-1.5 rounded-lg transition-all cursor-pointer ${
+                      qpCustomerMode === 'sheet' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    id="qp-mode-sheet"
+                  >
+                    Data Sheet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQpCustomerMode('manual')}
+                    className={`px-2 py-1.5 rounded-lg transition-all cursor-pointer ${
+                      qpCustomerMode === 'manual' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    id="qp-mode-manual"
+                  >
+                    Ketik Manual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQpCustomerMode('none')}
+                    className={`px-2 py-1.5 rounded-lg transition-all cursor-pointer ${
+                      qpCustomerMode === 'none' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                    id="qp-mode-none"
+                  >
+                    Tanpa Nama
+                  </button>
+                </div>
+              </div>
+
+              {qpCustomerMode === 'none' ? (
+                <div className="bg-sky-50/70 border border-sky-200/80 rounded-2xl p-5 space-y-2.5 text-center my-2">
+                  <div className="w-10 h-10 bg-sky-100 text-sky-600 rounded-2xl flex items-center justify-center mx-auto">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-xs font-bold text-sky-950 uppercase tracking-wide">
+                    Tanpa Nama Customer
+                  </h3>
+                  <p className="text-xs text-sky-800/80 leading-relaxed">
+                    Struk hanya akan mencetak template yang Anda pilih di sebelah (seperti <strong>DIBANTU SIAPKAN</strong>, <strong>DIKIRIM / DIAMBIL GOJEK</strong>, dan <strong>TRANSFER / CASH</strong>) tanpa nama, telepon, maupun alamat customer.
+                  </p>
+                </div>
+              ) : qpCustomerMode === 'manual' ? (
+                <div className="space-y-3.5 pt-1">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-600">
+                      Nama Customer <span className="text-[10px] font-normal text-slate-400">(opsional, kosongkan jika tanpa nama)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={qpManualName}
+                      onChange={(e) => setQpManualName(e.target.value.toUpperCase())}
+                      placeholder="Kosongkan jika tanpa nama..."
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:bg-white focus:border-sky-400 uppercase font-semibold"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-600">
+                      No. Telepon <span className="text-[10px] font-normal text-slate-400">(opsional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={qpManualPhone}
+                      onChange={(e) => setQpManualPhone(e.target.value)}
+                      placeholder="e.g. 0812-xxxx-xxxx"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:bg-white focus:border-sky-400 font-mono"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold text-slate-600">
+                      Alamat <span className="text-[10px] font-normal text-slate-400">(opsional)</span>
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={qpManualAddress}
+                      onChange={(e) => setQpManualAddress(e.target.value)}
+                      placeholder="e.g. Jl. Mahendradatta Selatan No. 2, Bali"
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm outline-none focus:bg-white focus:border-sky-400 resize-none"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <label className="flex items-center justify-between text-xs font-bold text-slate-700 bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200 cursor-pointer select-none">
+                    <span>Tampilkan Nama Customer di Struk</span>
+                    <input
+                      type="checkbox"
+                      checked={qpIncludeCustomerName}
+                      onChange={(e) => setQpIncludeCustomerName(e.target.checked)}
+                      className="w-4 h-4 text-sky-600 border-slate-300 rounded focus:ring-sky-500 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={qpSearchQuery}
+                      onChange={(e) => setQpSearchQuery(e.target.value)}
+                      placeholder="Cari nama, telepon, atau alamat..."
+                      className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:bg-white focus:border-sky-400 transition-all"
+                    />
+                  </div>
+
+                  <div className="max-h-[400px] overflow-y-auto space-y-2 pr-1">
+                    {loading ? (
+                      <div className="py-12 text-center text-xs text-slate-400">
+                        <RefreshCw className="w-5 h-5 animate-spin text-sky-500 mx-auto mb-2" />
+                        Memuat data customer...
+                      </div>
+                    ) : (
+                      customers
+                        .filter((c) => {
+                          const q = qpSearchQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            c.name.toLowerCase().includes(q) ||
+                            c.phone.toLowerCase().includes(q) ||
+                            c.address.toLowerCase().includes(q)
+                          );
+                        })
+                        .map((c) => {
+                          const parsed = splitCustomerNameAndPhone(c.name, c.phone);
+                          const isSelected = quickPrintCustomer?.id === c.id;
+                          return (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => handleSelectQuickPrintCustomer(c)}
+                              className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'bg-sky-50/80 border-sky-500 shadow-xs'
+                                  : 'bg-slate-50/60 border-transparent hover:border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900 uppercase break-words leading-snug">
+                                  {parsed.name}
+                                </span>
+                                {isSelected && (
+                                  <span className="bg-sky-600 text-white p-0.5 rounded-md flex-shrink-0">
+                                    <Check className="w-3 h-3" />
+                                  </span>
+                                )}
+                              </div>
+                              {parsed.phone && (
+                                <div className="text-[11px] font-mono font-bold text-blue-600 mt-1">
+                                  {parsed.phone}
+                                </div>
+                              )}
+                              {c.address && (
+                                <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{c.address}</p>
+                              )}
+                            </button>
+                          );
+                        })
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* PANEL 2: TEMPLATE BAWAAN QUICK PRINT */}
+            <section className="lg:col-span-4 bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest">2. Pilih Template Bawaan</h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQpDibantuSiapkan(true);
+                    setQpDelivery('DIKIRIM');
+                    setQpPayment('TRANSFER');
+                    setQpRekening(false);
+                    showToast('Template Quick Print direset!');
+                  }}
+                  className="text-[11px] font-bold text-sky-600 hover:text-sky-800 cursor-pointer"
+                >
+                  Reset Default
+                </button>
+              </div>
+
+              {/* 1. Template Persiapan: DIBANTU SIAPKAN */}
+              <div className="space-y-2">
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Persiapan
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setQpDibantuSiapkan(!qpDibantuSiapkan)}
+                  className={`w-full px-4 py-3 rounded-2xl border-2 text-left transition-all cursor-pointer flex items-center justify-between active:scale-[0.99] ${
+                    qpDibantuSiapkan
+                      ? 'bg-sky-50 border-sky-500 text-sky-950 shadow-xs'
+                      : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
+                  }`}
+                  id="qp-toggle-siapkan"
+                >
+                  <div>
+                    <div className="text-xs font-extrabold tracking-wide">DIBANTU SIAPKAN</div>
+                    <div className="text-[11px] opacity-75">
+                      {qpDibantuSiapkan ? 'Aktif: - DIBANTU SIAPKAN' : 'Nonaktif (tidak dicetak)'}
+                    </div>
+                  </div>
+                  <div
+                    className={`w-7 h-7 rounded-xl flex items-center justify-center transition-colors ${
+                      qpDibantuSiapkan ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-400'
+                    }`}
+                  >
+                    {qpDibantuSiapkan ? <Check className="w-4 h-4" /> : <X className="w-4 h-4" />}
+                  </div>
+                </button>
+              </div>
+
+              {/* 2. Template Pengiriman: DIKIRIM / DIAMBIL GOJEK */}
+              <div className="space-y-2">
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Pengiriman (Dikirim / Diambil Gojek)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { value: 'DIKIRIM', label: 'DIKIRIM' },
+                      { value: 'DIAMBIL GOJEK', label: 'DIAMBIL GOJEK' },
+                      { value: 'DIBANTU KIRIMKAN', label: 'DIBANTU KIRIMKAN' },
+                      { value: 'DIAMBIL CUSTOMER', label: 'DIAMBIL CUSTOMER' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = qpDelivery === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setQpDelivery(opt.value)}
+                        className={`px-3 py-3 rounded-xl border-2 text-xs font-bold transition-all cursor-pointer flex items-center justify-between active:scale-[0.98] ${
+                          active
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-950 shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0 ml-1" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQpDelivery('NONE')}
+                  className={`w-full px-3 py-2 rounded-xl border text-[11px] font-semibold transition-all cursor-pointer ${
+                    qpDelivery === 'NONE'
+                      ? 'bg-slate-800 border-slate-800 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100'
+                  }`}
+                >
+                  Tanpa Keterangan Pengiriman
+                </button>
+              </div>
+
+              {/* 3. Template Pembayaran: TRANSFER / CASH */}
+              <div className="space-y-2">
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Pembayaran (Transfer / Cash)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { value: 'TRANSFER', label: 'TRANSFER' },
+                      { value: 'CASH', label: 'CASH' },
+                      { value: 'LUNAS', label: 'LUNAS' },
+                      { value: 'NONE', label: 'KOSONG' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = qpPayment === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setQpPayment(opt.value)}
+                        className={`px-3 py-3 rounded-xl border-2 text-xs font-bold transition-all cursor-pointer flex items-center justify-between active:scale-[0.98] ${
+                          active
+                            ? opt.value === 'NONE'
+                              ? 'bg-slate-800 border-slate-800 text-white'
+                              : 'bg-amber-50 border-amber-500 text-amber-950 shadow-xs'
+                            : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && opt.value !== 'NONE' && <Check className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. Paper Width, Font & Rekening BCA */}
+              <div className="space-y-3 pt-3 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex bg-slate-100 rounded-xl p-1 border border-slate-200 text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPrintPaperWidth('58mm')}
+                      className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                        printPaperWidth === '58mm' ? 'bg-slate-800 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      58mm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintPaperWidth('80mm')}
+                      className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                        printPaperWidth === '80mm' ? 'bg-slate-800 text-white shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      80mm
+                    </button>
+                  </div>
+
+                  <div className="flex items-center space-x-1.5 bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200">
+                    <Type className="w-3.5 h-3.5 text-slate-400" />
+                    <select
+                      value={printFontFamily}
+                      onChange={(e) => setPrintFontFamily(e.target.value as any)}
+                      className="bg-transparent text-xs font-bold text-slate-700 outline-none cursor-pointer"
+                    >
+                      <option value="sans">Inter Sans</option>
+                      <option value="mono">Courier Mono</option>
+                      <option value="serif">Georgia Serif</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Gaya Teks: Bold & Underline */}
+                <div className="space-y-1.5">
+                  <span className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    Gaya Teks
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setQpBold(!qpBold)}
+                      id="btn-qp-bold"
+                      className={`px-3 py-2.5 rounded-xl border-2 text-xs font-bold transition-all cursor-pointer flex items-center justify-center space-x-2 active:scale-[0.98] ${
+                        qpBold
+                          ? 'bg-slate-800 border-slate-800 text-white shadow-xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                      <span>Bold Semua</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQpUnderline(!qpUnderline)}
+                      id="btn-qp-underline"
+                      className={`px-3 py-2.5 rounded-xl border-2 text-xs font-bold transition-all cursor-pointer flex items-center justify-center space-x-2 active:scale-[0.98] ${
+                        qpUnderline
+                          ? 'bg-slate-800 border-slate-800 text-white shadow-xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Underline className="w-3.5 h-3.5" />
+                      <span className="underline underline-offset-2">Underline</span>
+                    </button>
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between text-xs font-bold text-slate-700 bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200 cursor-pointer select-none">
+                  <span>Sertakan Rekening BCA</span>
+                  <input
+                    type="checkbox"
+                    checked={qpRekening}
+                    onChange={(e) => setQpRekening(e.target.checked)}
+                    className="w-4 h-4 text-sky-600 border-slate-300 rounded focus:ring-sky-500 cursor-pointer"
+                  />
+                </label>
+              </div>
+            </section>
+
+            {/* PANEL 3: LIVE PREVIEW & CETAK SEKARANG */}
+            <section className="lg:col-span-4 bg-white rounded-3xl border border-slate-100 shadow-sm p-6 space-y-5 flex flex-col items-center">
+              <div className="w-full flex items-center justify-between">
+                <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest">3. Preview & Cetak</h2>
+                <span className="text-[10px] font-mono font-bold text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full border border-sky-200">
+                  {printPaperWidth}
+                </span>
+              </div>
+
+              <div className="w-full bg-slate-50/80 border border-slate-200/70 rounded-2xl p-6 flex flex-col items-center justify-center">
+                <div className="w-full bg-white shadow-xl border border-slate-200/80 p-5 rounded-b-md relative overflow-hidden flex flex-col justify-between min-h-[300px] max-w-[270px]">
+                  <div className="absolute top-0 left-0 right-0 h-1.5 flex justify-between">
+                    {Array.from({ length: 28 }).map((_, i) => (
+                      <div key={i} className="w-2.5 h-2.5 bg-slate-50 rotate-45 transform -translate-y-1.5 border-t border-l border-slate-200/30" />
+                    ))}
+                  </div>
+
+                  <div
+                    className="mt-3 flex-1"
+                    style={{
+                      fontFamily: printFontFamily === 'mono' ? 'Courier New, Courier, monospace' : printFontFamily === 'sans' ? 'Inter, sans-serif' : 'Georgia, serif',
+                      fontSize: printBaseSize === 'xs' ? '11px' : printBaseSize === 'sm' ? '13px' : printBaseSize === 'base' ? '15px' : '17px',
+                      lineHeight: '1.4'
+                    }}
+                  >
+                    {printLines.map((line, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          fontWeight: line.isBold ? 'bold' : 'normal',
+                          textDecoration: line.isUnderline ? 'underline' : 'none',
+                          textUnderlineOffset: line.isUnderline ? '3px' : undefined,
+                          fontSize: line.size === 'sm' ? '0.85em' : line.size === 'md' ? '1.1em' : line.size === 'lg' ? '1.3em' : '1.5em',
+                          textAlign: line.align,
+                          marginBottom: '4px',
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                          lineHeight: '1.3'
+                        }}
+                        className="text-slate-900"
+                      >
+                        {line.text}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="border-t border-dashed border-slate-200 mt-6 pt-3 text-center">
+                    <p className="text-[8px] font-mono text-slate-400 uppercase tracking-widest">
+                      {printPaperWidth} Quick Print Mode
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="w-full space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  disabled={printLines.length === 0}
+                  className="w-full py-3.5 px-4 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-2xl shadow-lg shadow-emerald-600/20 transition-all cursor-pointer flex items-center justify-center space-x-2 active:scale-[0.99]"
+                  id="btn-quick-print-execute"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>Quick Print Sekarang</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const formattedPlain = printLines.map((l) => l.text).join('\n');
+                        await navigator.clipboard.writeText(formattedPlain);
+                        showToast('Teks struk berhasil disalin!');
+                      } catch {
+                        showToast('Gagal menyalin teks.');
+                      }
+                    }}
+                    className="py-2.5 px-3 text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-all cursor-pointer flex items-center justify-center space-x-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Salin Teks</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSwitchQuickPrintToEditor}
+                    className="py-2.5 px-3 text-xs font-bold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-xl transition-all cursor-pointer flex items-center justify-center space-x-1.5"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                    <span>Buka Editor</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      ) : (
+        <>
+          {/* Sub-header section exact to design theme layout */}
+          <div className="max-w-[1500px] w-full mx-auto px-6 pt-8 pb-4">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
+              <div>
+                <h1 className="text-3xl font-bold text-slate-900 tracking-tight">Customer Data Entry</h1>
+                <p className="text-slate-500 text-sm mt-1">Real-time synchronization with Google Sheets backend</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Rekening Perusahaan Chip */}
+                <div className="bg-emerald-50 border border-emerald-200/80 px-3.5 py-2 rounded-2xl flex items-center space-x-2.5 text-xs shadow-sm">
+                  <div className="bg-emerald-600 text-white p-1.5 rounded-xl flex-shrink-0">
+                    <Building2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="flex items-center space-x-1.5">
+                      <span className="font-bold text-emerald-950">BCA:</span>
+                      <span className="font-mono font-bold text-emerald-700">7445087998</span>
+                    </div>
+                    <span className="text-[10px] text-emerald-800 font-semibold block">CV. GLOBAL JAYA SEJAHTERA</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyBankAccount}
+                    title="Salin Nomor Rekening"
+                    className="ml-1 bg-white hover:bg-emerald-100 text-emerald-700 p-1.5 rounded-xl border border-emerald-200 transition-all cursor-pointer active:scale-95 shadow-xs"
+                  >
+                    {copiedBank ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+
+                <button 
+                  onClick={handleExportLocalCSV}
+                  disabled={customers.length === 0}
+                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 bg-white rounded-xl text-sm font-semibold text-slate-700 transition-all cursor-pointer"
+                >
+                  Export CSV
+                </button>
+                <a 
+                  href={`https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`}
+                  target="_blank"
+                  referrerPolicy="no-referrer"
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl text-sm font-semibold text-white shadow-lg shadow-blue-100 transition-all flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <span>Open Google Sheet</span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </a>
+              </div>
+            </div>
+          </div>
+
+          {/* Main Container */}
+          <main className="flex-1 max-w-[1500px] w-full mx-auto px-6 py-4 space-y-6" id="main-content">
         
         {/* Error / Warning Alert Panel */}
         {error && (
@@ -1736,6 +2549,8 @@ export default function App() {
 
         </div>
       </main>
+        </>
+      )}
 
       {/* FOOTER */}
       <footer className="bg-slate-900 text-slate-400 border-t border-slate-800 py-8 mt-16" id="global-footer">
@@ -2458,7 +3273,10 @@ function doPost(e) {
                             onClick={() => {
                               if (activeLineIndex !== null) {
                                 const newLines = [...printLines];
-                                newLines[activeLineIndex].isBold = !newLines[activeLineIndex].isBold;
+                                newLines[activeLineIndex] = {
+                                  ...newLines[activeLineIndex],
+                                  isBold: !newLines[activeLineIndex].isBold
+                                };
                                 setPrintLines(newLines);
                               }
                             }}
@@ -2470,8 +3288,36 @@ function doPost(e) {
                                 : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-700'
                             }`}
                             title="Tebalkan Teks (Bold)"
+                            id="btn-toggle-bold"
                           >
                             <Bold className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Underline Toggle */}
+                          <button
+                            type="button"
+                            disabled={activeLineIndex === null}
+                            onClick={() => {
+                              if (activeLineIndex !== null) {
+                                const newLines = [...printLines];
+                                newLines[activeLineIndex] = {
+                                  ...newLines[activeLineIndex],
+                                  isUnderline: !newLines[activeLineIndex].isUnderline
+                                };
+                                setPrintLines(newLines);
+                              }
+                            }}
+                            className={`w-7 h-7 flex items-center justify-center rounded-lg border transition-all cursor-pointer ${
+                              activeLineIndex === null
+                                ? 'opacity-30 cursor-not-allowed bg-slate-100 border-transparent text-slate-400'
+                                : printLines[activeLineIndex]?.isUnderline
+                                ? 'bg-slate-800 border-slate-800 text-white'
+                                : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-700'
+                            }`}
+                            title="Garis Bawah Teks (Underline)"
+                            id="btn-toggle-underline"
+                          >
+                            <Underline className="w-3.5 h-3.5" />
                           </button>
 
                           {/* Active Line Size selection group */}
@@ -2629,11 +3475,46 @@ function doPost(e) {
                         </span>
                       </div>
 
-                      {/* Quick Pill Bar directly above notebook for Keterangan & Pembayaran */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Keterangan:</span>
-                          {statusPresets.map((ket) => (
+                      {/* Quick Pill Bar directly above notebook for Template Bawaan */}
+                      <div className="flex flex-col gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Persiapan:</span>
+                            <button
+                              type="button"
+                              onClick={handleToggleSiapkanInLines}
+                              className={`text-[10px] px-2 py-0.5 rounded-md font-bold cursor-pointer active:scale-95 transition-all shadow-2xs border ${
+                                printLines.some(l => /SIAPKAN/i.test(l.text))
+                                  ? 'bg-sky-100 text-sky-800 border-sky-300 hover:bg-sky-200'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                              }`}
+                              title="Tambah/Hapus baris DIBANTU SIAPKAN"
+                            >
+                              {printLines.some(l => /SIAPKAN/i.test(l.text)) ? '✓ DIBANTU SIAPKAN' : '+ DIBANTU SIAPKAN'}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Pembayaran:</span>
+                            {['TRANSFER', 'CASH', 'LUNAS'].map((pay) => (
+                              <button
+                                key={pay}
+                                type="button"
+                                onClick={() => handleQuickSetPayment(pay)}
+                                className={`text-[10px] px-2 py-0.5 rounded-md font-bold cursor-pointer active:scale-95 transition-all shadow-2xs border ${
+                                  pay === 'LUNAS' 
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200' 
+                                    : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                                }`}
+                                title={`Terapkan Pembayaran: ${pay}`}
+                              >
+                                {pay}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-200/70">
+                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Pengiriman:</span>
+                          {['DIKIRIM', 'DIAMBIL GOJEK', 'DIBANTU KIRIMKAN', 'DIAMBIL CUSTOMER'].map((ket) => (
                             <button
                               key={ket}
                               type="button"
@@ -2642,24 +3523,6 @@ function doPost(e) {
                               title={`Terapkan Keterangan: ${ket}`}
                             >
                               {ket}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tight">Pembayaran:</span>
-                          {['TRANSFER', 'CASH', 'LUNAS'].map((pay) => (
-                            <button
-                              key={pay}
-                              type="button"
-                              onClick={() => handleQuickSetPayment(pay)}
-                              className={`text-[10px] px-2 py-0.5 rounded-md font-bold cursor-pointer active:scale-95 transition-all shadow-2xs border ${
-                                pay === 'LUNAS' 
-                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200' 
-                                  : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
-                              }`}
-                              title={`Terapkan Pembayaran: ${pay}`}
-                            >
-                              {pay}
                             </button>
                           ))}
                         </div>
@@ -2704,6 +3567,8 @@ function doPost(e) {
                                   onKeyDown={(e) => handleLineKeyDown(e, idx)}
                                   style={{
                                     fontWeight: line.isBold ? 'bold' : 'normal',
+                                    textDecoration: line.isUnderline ? 'underline' : 'none',
+                                    textUnderlineOffset: line.isUnderline ? '3px' : undefined,
                                     textAlign: line.align,
                                     fontSize: line.size === 'sm' ? '13px' : line.size === 'md' ? '15px' : line.size === 'lg' ? '18px' : '21px',
                                     fontFamily: printFontFamily === 'mono' ? 'Courier New, Courier, monospace' : printFontFamily === 'sans' ? 'Inter, sans-serif' : 'Georgia, serif',
@@ -2796,6 +3661,8 @@ function doPost(e) {
                           key={idx} 
                           style={{
                             fontWeight: line.isBold ? 'bold' : 'normal',
+                            textDecoration: line.isUnderline ? 'underline' : 'none',
+                            textUnderlineOffset: line.isUnderline ? '3px' : undefined,
                             fontSize: line.size === 'sm' ? '0.85em' : line.size === 'md' ? '1.1em' : line.size === 'lg' ? '1.3em' : '1.5em',
                             textAlign: line.align,
                             marginBottom: '4px',
@@ -3249,7 +4116,7 @@ function doPost(e) {
                     </div>
 
                     {/* Right side: Cetak, Edit, Tutup */}
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => {
@@ -3316,6 +4183,8 @@ function doPost(e) {
               key={idx} 
               style={{
                 fontWeight: line.isBold ? 'bold' : 'normal',
+                textDecoration: line.isUnderline ? 'underline' : 'none',
+                textUnderlineOffset: line.isUnderline ? '3px' : undefined,
                 fontSize: line.size === 'sm' ? '0.85em' : line.size === 'md' ? '1.1em' : line.size === 'lg' ? '1.3em' : '1.5em',
                 textAlign: line.align,
                 marginBottom: '4px',
